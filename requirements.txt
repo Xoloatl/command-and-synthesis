@@ -1,0 +1,10 @@
+requests
+flask
+colorama
+numpy
+sounddevice
+faster-whisper
+piper-tts
+ddgs
+pillow
+ollama

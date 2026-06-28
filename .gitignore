@@ -1,0 +1,8 @@
+venv/
+memory/
+voices/
+__pycache__/
+*.pyc
+*.onnx
+*.json
+tts_temp.wav
