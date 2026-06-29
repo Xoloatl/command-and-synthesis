@@ -47,9 +47,8 @@ OLLAMA_OPTIONS = {
     'top_p': 0.9
 }
 
-FACE_TOP_ROW  = 1   # row where face starts (1-indexed)
-FACE_HEIGHT   = 11  # number of lines in each face frame
-CHAT_START_ROW = FACE_HEIGHT + 2  # chat begins below face + spacer
+FACE_TOP_ROW  = 1
+FACE_HEIGHT   = 11
 
 # =========================================================================
 # SYSTEM PROMPT
@@ -70,8 +69,11 @@ Keep responses concise - 2-4 sentences max unless the user asks for detail.
 Do not add unsolicited suggestions or follow-up questions at the end of every message.
 
 TOOL INSTRUCTIONS:
-If the user needs real-world information or an action, output ONLY JSON.
-If the user wants to chat or needs reasoning, reply with NORMAL TEXT.
+ALWAYS use the calculate tool for ANY arithmetic, math, or unit conversion.
+NEVER do math in your head. NEVER show step-by-step manual calculations.
+If the user asks a math question, output JSON immediately.
+Output ONLY JSON when using a tool — never mix JSON with explanation text.
+NEVER invent new actions. Only use the actions shown in the examples below.
 
 ### EXAMPLES ###
 User: What time is it?
@@ -86,17 +88,23 @@ You: {"action": "wikipedia_search", "value": "invention of the telephone"}
 User: Calculate 15 percent of 340.
 You: {"action": "calculate", "value": "340 * 0.15"}
 
+User: Convert 12 feet to inches.
+You: {"action": "calculate", "value": "12 ft to inch"}
+
+User: A piece of wood is 16 by 12 inches with volume 532 cubic inches. Find the thickness.
+You: {"action": "calculate", "value": "532 / (16 * 12)"}
+
+User: What is 2 plus 2?
+You: {"action": "calculate", "value": "2 + 2"}
+
+User: What is the square root of 144?
+You: {"action": "calculate", "value": "sqrt(144)"}
+
 User: Save a note that I need to finish my resume.
 You: {"action": "save_note", "title": "Resume", "content": "Need to finish resume"}
 
 User: What are my notes?
 You: {"action": "get_notes"}
-
-User: Convert 12 feet to inches.
-You: {"action": "calculate", "value": "12 ft to in"}
-
-User: Convert 25 mm to inches.
-You: {"action": "calculate", "value": "25 mm to in"}
 
 User: I've been feeling really overwhelmed lately.
 You: That sounds heavy. What's been weighing on you most?
@@ -111,10 +119,10 @@ You: def reverse_string(s):
 """
 
 # =========================================================================
-# ANSI HELPERS
+# ANSI
 # =========================================================================
 
-os.system("")  # Enable ANSI on Windows
+os.system("")
 
 RESET   = "\033[0m"
 BOLD    = "\033[1m"
@@ -140,14 +148,12 @@ def clear_line():
     return "\033[2K"
 
 # =========================================================================
-# FACE FRAMES
-# All frames exactly FACE_HEIGHT lines wide, padded to 45 chars
+# FACE
 # =========================================================================
 
-W = 45  # face width
+W = 45
 
 def pad(s):
-    """Pad string to face width."""
     return s.ljust(W)
 
 FACES = {
@@ -325,10 +331,8 @@ _face_state   = "warmup"
 _face_running = False
 _face_thread  = None
 _face_frame   = 0
-_face_initialized = False
 
 def draw_face_at_top(lines, color):
-    """Draw face at fixed top position using absolute cursor positioning."""
     with _print_lock:
         out = save_cursor()
         for i, line in enumerate(lines):
@@ -340,12 +344,10 @@ def draw_face_at_top(lines, color):
         sys.stdout.flush()
 
 def _face_loop():
-    global _face_running, _face_frame, _face_initialized
+    global _face_running, _face_frame
     idle_tick = 0
-
     while _face_running:
         state = _face_state
-
         if state == "idle":
             if idle_tick % 8 == 0 and idle_tick > 0:
                 draw_face_at_top(FACES["idle_blink"]["frames"][0], CYAN)
@@ -355,7 +357,6 @@ def _face_loop():
                 draw_face_at_top(FACES["idle"]["frames"][0], CYAN)
             idle_tick += 1
             time.sleep(0.6)
-
         elif state in FACES:
             face   = FACES[state]
             frames = face["frames"]
@@ -365,7 +366,6 @@ def _face_loop():
             draw_face_at_top(frame, color)
             speed = 0.15 if state == "speaking" else 0.45
             time.sleep(speed)
-
         else:
             time.sleep(0.5)
 
@@ -386,13 +386,12 @@ def stop_face():
     _face_running = False
 
 def reserve_face_space():
-    """Print blank lines to push chat area below the face."""
     for _ in range(FACE_HEIGHT + 1):
         sys.stdout.write("\n")
     sys.stdout.flush()
 
 # =========================================================================
-# CHAT OUTPUT — always prints at current cursor (below face)
+# CHAT OUTPUT
 # =========================================================================
 
 def chat_out(text):
@@ -407,11 +406,10 @@ def safe_print(text):
     chat_out(text)
 
 # =========================================================================
-# STARTUP LOGO
+# STARTUP
 # =========================================================================
 
 def startup_animation():
-    # Print logo above face space
     logo = [
         f"  {CYAN}{BOLD}  ██████╗ █████╗ ███████╗{RESET}",
         f"  {CYAN}{BOLD} ██╔════╝██╔══██╗██╔════╝{RESET}",
@@ -685,30 +683,58 @@ def tool_wikipedia_search(value):
     except Exception as e:
         return f"Wikipedia error: {e}"
 
+# Pint unit name normalization
+UNIT_ALIASES = {
+    "in":    "inch",    "ins":   "inch",    "inches": "inch",
+    "ft":    "foot",    "feet":  "foot",
+    "lbs":   "pound",   "lb":    "pound",
+    "kg":    "kilogram","kgs":   "kilogram",
+    "m":     "meter",   "km":    "kilometer",
+    "mm":    "millimeter","cm":  "centimeter",
+    "mph":   "mile/hour","kph":  "kilometer/hour",
+    "psi":   "pound_force_per_square_inch",
+    "mpa":   "megapascal","kpa": "kilopascal",
+    "gal":   "gallon",  "l":     "liter",    "ml":  "milliliter",
+    "oz":    "ounce",
+    "f":     "degF",    "c":     "degC",     "k":   "kelvin",
+    "fahrenheit": "degF","celsius": "degC",
+}
+
 def tool_calculate(value):
     try:
         import sympy as sp
-        CONVERSIONS = {
-            "in to mm":   lambda x: x * 25.4,
-            "mm to in":   lambda x: x / 25.4,
-            "ft to m":    lambda x: x * 0.3048,
-            "m to ft":    lambda x: x / 0.3048,
-            "deg to rad": lambda x: math.radians(x),
-            "rad to deg": lambda x: math.degrees(x),
-            "psi to mpa": lambda x: x * 0.00689476,
-            "mpa to psi": lambda x: x / 0.00689476,
-        }
+        from pint import UnitRegistry
+        ureg = UnitRegistry()
+
         val_lower = value.lower().strip()
-        for pattern, fn in CONVERSIONS.items():
-            if pattern in val_lower:
-                parts = val_lower.replace(pattern, "").strip().split()
-                num   = float(parts[0]) if parts else None
-                if num is not None:
-                    return f"{num} {pattern} = {round(fn(num), 6)}"
-        pct = re.search(r'([\d.]+)\s*%\s*of\s*([\d.]+)', val_lower)
-        if pct:
-            p, t = float(pct.group(1)), float(pct.group(2))
-            return f"{p}% of {t} = {p * t / 100}"
+
+        # Unit conversion — matches "12 ft to inch", "25 mm -> in" etc
+        convert_match = re.search(
+            r'([\d.]+)\s*([a-zA-Z_/]+)\s+(?:to|->)\s+([a-zA-Z_/]+)',
+            val_lower
+        )
+        if convert_match:
+            amount    = float(convert_match.group(1))
+            raw_from  = convert_match.group(2).strip()
+            raw_to    = convert_match.group(3).strip()
+            from_unit = UNIT_ALIASES.get(raw_from, raw_from)
+            to_unit   = UNIT_ALIASES.get(raw_to, raw_to)
+            safe_print(f"  [CALC DEBUG] {amount} {raw_from}({from_unit}) -> {raw_to}({to_unit})\n")
+            try:
+                result = (amount * ureg(from_unit)).to(to_unit)
+                return f"{amount} {raw_from} = {result:.6g}"
+            except Exception as e:
+                safe_print(f"  [CALC DEBUG] pint error: {e}\n")
+                pass  # fall through to sympy
+
+        # Percentage shortcut
+        pct_match = re.search(r'([\d.]+)\s*%\s*of\s*([\d.]+)', val_lower)
+        if pct_match:
+            pct   = float(pct_match.group(1))
+            total = float(pct_match.group(2))
+            return f"{pct}% of {total} = {pct * total / 100}"
+
+        # Sympy symbolic math
         x, y, z, t = sp.symbols('x y z t')
         ld = {
             'x': x, 'y': y, 'z': z, 't': t,
@@ -726,13 +752,17 @@ def tool_calculate(value):
         for k in dir(math):
             if not k.startswith('_') and k not in ld:
                 ld[k] = getattr(math, k)
+
         result = eval(value, {"__builtins__": {}}, ld)
+
         if hasattr(result, 'evalf'):
             n = result.evalf()
             if n != result:
                 return f"{value} = {result} ~ {float(n):.6g}"
             return f"{value} = {result}"
+
         return f"{value} = {result}"
+
     except Exception as e:
         return f"Calculation error: {e}"
 
@@ -771,16 +801,29 @@ def execute_action(action_data):
     value   = action_data.get("value", "")
     title   = action_data.get("title", "Note")
     content = action_data.get("content", value)
+
     ALIASES = {
-        "search_web": "search_web", "google": "search_web",
-        "lookup": "search_web", "find": "search_web", "get_info": "search_web",
-        "wikipedia_search": "wikipedia_search", "wiki": "wikipedia_search",
-        "calculate": "calculate", "compute": "calculate",
-        "get_time": "get_time", "check_time": "get_time",
-        "save_note": "save_note", "get_notes": "get_notes",
+        "search_web":       "search_web",
+        "google":           "search_web",
+        "lookup":           "search_web",
+        "find":             "search_web",
+        "get_info":         "search_web",
+        "wikipedia_search": "wikipedia_search",
+        "wiki":             "wikipedia_search",
+        "calculate":        "calculate",
+        "compute":          "calculate",
+        "convert":          "calculate",
+        "conversion":       "calculate",
+        "unit_convert":     "calculate",
+        "get_time":         "get_time",
+        "check_time":       "get_time",
+        "save_note":        "save_note",
+        "get_notes":        "get_notes",
     }
+
     resolved = ALIASES.get(action)
     safe_print(f"  [TOOL] {action} -> {resolved}\n")
+
     if resolved == "get_time":         return tool_get_time()
     if resolved == "search_web":       return tool_search_web(value)
     if resolved == "wikipedia_search": return tool_wikipedia_search(value)
@@ -852,7 +895,8 @@ def chat_and_respond(text, permanent_memory, session_memory):
             content        = chunk['message']['content']
             full_response += content
 
-            if '{"' in full_response and '"action"' in full_response and not header_printed:
+            # Detect JSON action — no header_printed gate
+            if not is_action_mode and '{"' in full_response and '"action"' in full_response:
                 is_action_mode = True
 
             if is_action_mode:
@@ -995,13 +1039,11 @@ def agent_loop(permanent_memory, session_memory):
 def main():
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
-    # Clear screen and draw logo at very top
     sys.stdout.write("\033[2J\033[H")
     sys.stdout.flush()
 
     startup_animation()
 
-    # Print init instructions
     sys.stdout.write("  Press ENTER to record voice.\n")
     sys.stdout.write("  Type 'text' to switch to text mode.\n")
     sys.stdout.write("  Type 'quit' to exit.\n\n")
@@ -1015,13 +1057,8 @@ def main():
 
     threading.Thread(target=tts_worker, daemon=True).start()
 
-    # Reserve space for face at top of chat scroll area
     reserve_face_space()
-
-    # Start face animation
     start_face()
-
-    # Give face one full render before agent starts
     time.sleep(0.8)
 
     threading.Thread(
