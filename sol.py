@@ -1,6 +1,7 @@
 # =========================================================================
 #  CAS - Command and Synthesis
 #  Single CMD window: ASCII face locked at top, chat scrolls below
+#  Requires Cascadia Code font for box-drawing characters
 # =========================================================================
 
 import json
@@ -17,6 +18,7 @@ import queue
 import sys
 import itertools
 import time
+import requests
 
 tts_queue   = queue.Queue()
 _print_lock = threading.Lock()
@@ -47,8 +49,8 @@ OLLAMA_OPTIONS = {
     'top_p': 0.9
 }
 
-FACE_TOP_ROW  = 1
-FACE_HEIGHT   = 11
+FACE_TOP_ROW = 1
+FACE_HEIGHT  = 11
 
 # =========================================================================
 # SYSTEM PROMPT
@@ -59,8 +61,10 @@ You operate in three modes depending on what the user needs:
 
 HEART   - emotional support, stress reduction, empathy.
           Calm, warm, focused. Ask one question at a time.
-PLANNER - strategy, goals, habits, decisions, scheduling.
-          Structured, analytical, actionable frameworks.
+PLANNER - strategy, goals, habits, decisions, scheduling, essay writing.
+          For essays: ask about the assignment first (topic, length, thesis direction, tone).
+          Produce structured outlines with specific scene-level details, not generic bullet points.
+          Write in flowing prose, not lists.
 DOER    - tasks, code, search, facts, calculation, execution.
           Direct, precise, minimal ambiguity.
 
@@ -72,12 +76,19 @@ TOOL INSTRUCTIONS:
 ALWAYS use the calculate tool for ANY arithmetic, math, or unit conversion.
 NEVER do math in your head. NEVER show step-by-step manual calculations.
 If the user asks a math question, output JSON immediately.
-Output ONLY JSON when using a tool — never mix JSON with explanation text.
+Output ONLY JSON when using a tool - never mix JSON with explanation text.
 NEVER invent new actions. Only use the actions shown in the examples below.
+If you cannot help with something, say so in plain text.
 
 ### EXAMPLES ###
 User: What time is it?
 You: {"action": "get_time"}
+
+User: What's the weather like?
+You: {"action": "get_weather"}
+
+User: What's the weather in Atlanta?
+You: {"action": "get_weather", "value": "Atlanta"}
 
 User: Search for news about SpaceX.
 You: {"action": "search_web", "value": "SpaceX news"}
@@ -90,6 +101,15 @@ You: {"action": "calculate", "value": "340 * 0.15"}
 
 User: Convert 12 feet to inches.
 You: {"action": "calculate", "value": "12 ft to inch"}
+
+User: Convert 25 mm to inches.
+You: {"action": "calculate", "value": "25 mm to inch"}
+
+User: Convert 100 kg to pounds.
+You: {"action": "calculate", "value": "100 kg to pound"}
+
+User: Convert 72 fahrenheit to celsius.
+You: {"action": "calculate", "value": "72 degF to degC"}
 
 User: A piece of wood is 16 by 12 inches with volume 532 cubic inches. Find the thickness.
 You: {"action": "calculate", "value": "532 / (16 * 12)"}
@@ -105,6 +125,22 @@ You: {"action": "save_note", "title": "Resume", "content": "Need to finish resum
 
 User: What are my notes?
 You: {"action": "get_notes"}
+
+User: Help me write an essay comparing two short stories.
+You: What's the central argument you want to make? And do you have a length requirement or specific themes your professor wants you to address?
+
+User: Write an outline for my essay on The Lottery and The Money.
+You: Here's a working outline grounded in both texts:
+
+Intro: Both Jackson and Diaz depict communities where tradition functions as coercion.
+
+Body 1: The mechanics of belonging - Jackson's community cohesion depends on shared participation in violence. Diaz's narrator navigates between Dominican tradition and American life simultaneously.
+
+Body 2: Agency vs victimhood - Tessie Hutchinson protests only when she loses, revealing prior complicity. Diaz's narrator acts - stealing, hiding, spending - choosing survival over purity.
+
+Body 3: What tradition costs - Jackson's ending is visceral and irreversible. Diaz's is quieter but equally damaging.
+
+Conclusion: Both stories argue communities exact a price for membership. The difference is whether the protagonist sees it coming.
 
 User: I've been feeling really overwhelmed lately.
 You: That sounds heavy. What's been weighing on you most?
@@ -148,10 +184,10 @@ def clear_line():
     return "\033[2K"
 
 # =========================================================================
-# FACE
+# FACE DEFINITIONS - Cascadia Code box-drawing characters
 # =========================================================================
 
-W = 45
+W = 47
 
 def pad(s):
     return s.ljust(W)
@@ -160,79 +196,79 @@ FACES = {
     "idle": {
         "color": CYAN,
         "frames": [[
-            pad("  +=========================================+"),
-            pad("  |                                         |"),
-            pad("  |        ^                   ^            |"),
-            pad("  |       (o)                 (o)           |"),
-            pad("  |                                         |"),
-            pad("  |                                         |"),
-            pad("  |           \\_____________/              |"),
-            pad("  |                                         |"),
-            pad("  +=========================================+"),
-            pad("  |           [ IDLE - CAS ]               |"),
-            pad("  +=========================================+"),
+            pad("  ╔═══════════════════════════════════════╗"),
+            pad("  ║                                       ║"),
+            pad("  ║      ◉                   ◉           ║"),
+            pad("  ║                                       ║"),
+            pad("  ║                                       ║"),
+            pad("  ║          ╰───────────────╯            ║"),
+            pad("  ║                                       ║"),
+            pad("  ╠═══════════════════════════════════════╣"),
+            pad("  ║          [ IDLE  ·  CAS ]             ║"),
+            pad("  ╚═══════════════════════════════════════╝"),
+            pad(""),
         ]],
     },
     "idle_blink": {
         "color": CYAN,
         "frames": [[
-            pad("  +=========================================+"),
-            pad("  |                                         |"),
-            pad("  |        -                   -            |"),
-            pad("  |       (-)                 (-)           |"),
-            pad("  |                                         |"),
-            pad("  |                                         |"),
-            pad("  |           \\_____________/              |"),
-            pad("  |                                         |"),
-            pad("  +=========================================+"),
-            pad("  |           [ IDLE - CAS ]               |"),
-            pad("  +=========================================+"),
+            pad("  ╔═══════════════════════════════════════╗"),
+            pad("  ║                                       ║"),
+            pad("  ║      ─                   ─            ║"),
+            pad("  ║                                       ║"),
+            pad("  ║                                       ║"),
+            pad("  ║          ╰───────────────╯            ║"),
+            pad("  ║                                       ║"),
+            pad("  ╠═══════════════════════════════════════╣"),
+            pad("  ║          [ IDLE  ·  CAS ]             ║"),
+            pad("  ╚═══════════════════════════════════════╝"),
+            pad(""),
         ]],
     },
     "listening": {
         "color": GREEN,
         "frames": [[
-            pad("  +=========================================+"),
-            pad("  |                                         |"),
-            pad("  |        *                   *            |"),
-            pad("  |       (@)                 (@)           |"),
-            pad("  |                                         |"),
-            pad("  |                                         |"),
-            pad("  |           \\_____________/              |"),
-            pad("  |            -------------               |"),
-            pad("  +=========================================+"),
-            pad("  |         [ LISTENING - CAS ]            |"),
-            pad("  +=========================================+"),
+            pad("  ╔═══════════════════════════════════════╗"),
+            pad("  ║                                       ║"),
+            pad("  ║      ◎                   ◎           ║"),
+            pad("  ║                                       ║"),
+            pad("  ║                                       ║"),
+            pad("  ║          ╰───────────────╯            ║"),
+            pad("  ║          ─────────────────            ║"),
+            pad("  ╠═══════════════════════════════════════╣"),
+            pad("  ║       [ LISTENING  ·  CAS ]           ║"),
+            pad("  ╚═══════════════════════════════════════╝"),
+            pad(""),
         ]],
     },
     "thinking": {
         "color": YELLOW,
         "frames": [
             [
-                pad("  +=========================================+"),
-                pad("  |                                         |"),
-                pad("  |        ~                   ~            |"),
-                pad("  |       (-)                 (-)           |"),
-                pad("  |                                         |"),
-                pad("  |            . . .                        |"),
-                pad("  |           -----------                   |"),
-                pad("  |                                         |"),
-                pad("  +=========================================+"),
-                pad("  |         [ THINKING - CAS ]             |"),
-                pad("  +=========================================+"),
+                pad("  ╔═══════════════════════════════════════╗"),
+                pad("  ║                                       ║"),
+                pad("  ║      ◔                   ◔           ║"),
+                pad("  ║                                       ║"),
+                pad("  ║          ─ ─ ─ ─ ─ ─ ─ ─            ║"),
+                pad("  ║               .  .  .                 ║"),
+                pad("  ║                                       ║"),
+                pad("  ╠═══════════════════════════════════════╣"),
+                pad("  ║       [ THINKING  ·  CAS ]            ║"),
+                pad("  ╚═══════════════════════════════════════╝"),
+                pad(""),
             ],
             [
-                pad("  +=========================================+"),
-                pad("  |                                         |"),
-                pad("  |        ~                   ~            |"),
-                pad("  |       ( )                 ( )           |"),
-                pad("  |                                         |"),
-                pad("  |              . . .                      |"),
-                pad("  |           -----------                   |"),
-                pad("  |                                         |"),
-                pad("  +=========================================+"),
-                pad("  |         [ THINKING - CAS ]             |"),
-                pad("  +=========================================+"),
+                pad("  ╔═══════════════════════════════════════╗"),
+                pad("  ║                                       ║"),
+                pad("  ║      ─                   ─            ║"),
+                pad("  ║                                       ║"),
+                pad("  ║          ─ ─ ─ ─ ─ ─ ─ ─            ║"),
+                pad("  ║                  .  .  .              ║"),
+                pad("  ║                                       ║"),
+                pad("  ╠═══════════════════════════════════════╣"),
+                pad("  ║       [ THINKING  ·  CAS ]            ║"),
+                pad("  ╚═══════════════════════════════════════╝"),
+                pad(""),
             ],
         ],
     },
@@ -240,92 +276,96 @@ FACES = {
         "color": ORANGE,
         "frames": [
             [
-                pad("  +=========================================+"),
-                pad("  |                                         |"),
-                pad("  |        ^                   ^            |"),
-                pad("  |       (o)                 (o)           |"),
-                pad("  |                                         |"),
-                pad("  |           /-------------\\             |"),
-                pad("  |          |               |              |"),
-                pad("  |                                         |"),
-                pad("  +=========================================+"),
-                pad("  |         [ SPEAKING - CAS ]             |"),
-                pad("  +=========================================+"),
+                pad("  ╔═══════════════════════════════════════╗"),
+                pad("  ║                                       ║"),
+                pad("  ║      ◉                   ◉           ║"),
+                pad("  ║                                       ║"),
+                pad("  ║          ╭───────────────╮            ║"),
+                pad("  ║          │               │            ║"),
+                pad("  ║                                       ║"),
+                pad("  ╠═══════════════════════════════════════╣"),
+                pad("  ║       [ SPEAKING  ·  CAS ]            ║"),
+                pad("  ╚═══════════════════════════════════════╝"),
+                pad(""),
             ],
             [
-                pad("  +=========================================+"),
-                pad("  |                                         |"),
-                pad("  |        ^                   ^            |"),
-                pad("  |       (o)                 (o)           |"),
-                pad("  |                                         |"),
-                pad("  |          /---------------\\            |"),
-                pad("  |          |  ~ ~ ~ ~ ~ ~ ~|             |"),
-                pad("  |                                         |"),
-                pad("  +=========================================+"),
-                pad("  |         [ SPEAKING - CAS ]             |"),
-                pad("  +=========================================+"),
+                pad("  ╔═══════════════════════════════════════╗"),
+                pad("  ║                                       ║"),
+                pad("  ║      ◉                   ◉           ║"),
+                pad("  ║                                       ║"),
+                pad("  ║          ╭───────────────╮            ║"),
+                pad("  ║          │  ~ ~ ~ ~ ~ ~  │            ║"),
+                pad("  ║                                       ║"),
+                pad("  ╠═══════════════════════════════════════╣"),
+                pad("  ║       [ SPEAKING  ·  CAS ]            ║"),
+                pad("  ╚═══════════════════════════════════════╝"),
+                pad(""),
             ],
             [
-                pad("  +=========================================+"),
-                pad("  |                                         |"),
-                pad("  |        ^                   ^            |"),
-                pad("  |       (o)                 (o)           |"),
-                pad("  |                                         |"),
-                pad("  |           /-------------\\             |"),
-                pad("  |           \\_____________/             |"),
-                pad("  |                                         |"),
-                pad("  +=========================================+"),
-                pad("  |         [ SPEAKING - CAS ]             |"),
-                pad("  +=========================================+"),
+                pad("  ╔═══════════════════════════════════════╗"),
+                pad("  ║                                       ║"),
+                pad("  ║      ◉                   ◉           ║"),
+                pad("  ║                                       ║"),
+                pad("  ║          ╭───────────────╮            ║"),
+                pad("  ║          ╰───────────────╯            ║"),
+                pad("  ║                                       ║"),
+                pad("  ╠═══════════════════════════════════════╣"),
+                pad("  ║       [ SPEAKING  ·  CAS ]            ║"),
+                pad("  ╚═══════════════════════════════════════╝"),
+                pad(""),
             ],
             [
-                pad("  +=========================================+"),
-                pad("  |                                         |"),
-                pad("  |        ^                   ^            |"),
-                pad("  |       (o)                 (o)           |"),
-                pad("  |                                         |"),
-                pad("  |          /---------------\\            |"),
-                pad("  |          |  o  o  o  o  o|             |"),
-                pad("  |                                         |"),
-                pad("  +=========================================+"),
-                pad("  |         [ SPEAKING - CAS ]             |"),
-                pad("  +=========================================+"),
+                pad("  ╔═══════════════════════════════════════╗"),
+                pad("  ║                                       ║"),
+                pad("  ║      ◉                   ◉           ║"),
+                pad("  ║                                       ║"),
+                pad("  ║          ╭───────────────╮            ║"),
+                pad("  ║          │  o  o  o  o   │            ║"),
+                pad("  ║                                       ║"),
+                pad("  ╠═══════════════════════════════════════╣"),
+                pad("  ║       [ SPEAKING  ·  CAS ]            ║"),
+                pad("  ╚═══════════════════════════════════════╝"),
+                pad(""),
             ],
         ],
     },
     "warmup": {
         "color": MAGENTA,
         "frames": [[
-            pad("  +=========================================+"),
-            pad("  |                                         |"),
-            pad("  |        -                   -            |"),
-            pad("  |       ( )                 ( )           |"),
-            pad("  |                                         |"),
-            pad("  |                                         |"),
-            pad("  |           -----------                   |"),
-            pad("  |                                         |"),
-            pad("  +=========================================+"),
-            pad("  |          [ WARMUP - CAS ]              |"),
-            pad("  +=========================================+"),
+            pad("  ╔═══════════════════════════════════════╗"),
+            pad("  ║                                       ║"),
+            pad("  ║      ○                   ○           ║"),
+            pad("  ║                                       ║"),
+            pad("  ║                                       ║"),
+            pad("  ║          ─ ─ ─ ─ ─ ─ ─ ─            ║"),
+            pad("  ║                                       ║"),
+            pad("  ╠═══════════════════════════════════════╣"),
+            pad("  ║        [ WARMUP  ·  CAS ]             ║"),
+            pad("  ╚═══════════════════════════════════════╝"),
+            pad(""),
         ]],
     },
     "error": {
         "color": RED,
         "frames": [[
-            pad("  +=========================================+"),
-            pad("  |                                         |"),
-            pad("  |        x                   x            |"),
-            pad("  |       (X)                 (X)           |"),
-            pad("  |                                         |"),
-            pad("  |                                         |"),
-            pad("  |           /~~~~~~~~~~~~~\\             |"),
-            pad("  |                                         |"),
-            pad("  +=========================================+"),
-            pad("  |          [ ERROR - CAS ]               |"),
-            pad("  +=========================================+"),
+            pad("  ╔═══════════════════════════════════════╗"),
+            pad("  ║                                       ║"),
+            pad("  ║      ✕                   ✕           ║"),
+            pad("  ║                                       ║"),
+            pad("  ║                                       ║"),
+            pad("  ║          ╭~~~~~~~~~~~~~╮             ║"),
+            pad("  ║                                       ║"),
+            pad("  ╠═══════════════════════════════════════╣"),
+            pad("  ║        [ ERROR  ·  CAS ]              ║"),
+            pad("  ╚═══════════════════════════════════════╝"),
+            pad(""),
         ]],
     },
 }
+
+# =========================================================================
+# FACE ENGINE
+# =========================================================================
 
 _face_state   = "warmup"
 _face_running = False
@@ -406,7 +446,7 @@ def safe_print(text):
     chat_out(text)
 
 # =========================================================================
-# STARTUP
+# STARTUP LOGO
 # =========================================================================
 
 def startup_animation():
@@ -418,7 +458,7 @@ def startup_animation():
         f"  {CYAN}{BOLD} ╚██████╗██║  ██║███████║{RESET}",
         f"  {CYAN}{BOLD}  ╚═════╝╚═╝  ╚═╝╚══════╝{RESET}",
         f"  {GREEN}{BOLD}    Command and Synthesis  {RESET}",
-        f"  {DIM}  --------------------------{RESET}",
+        f"  {DIM}  ══════════════════════════{RESET}",
     ]
     for line in logo:
         sys.stdout.write(line + "\n")
@@ -630,17 +670,35 @@ def process_memory(message):
     if any(t in message.lower() for t in IMPORTANT_TRIGGERS):
         store_long_term(message[:200])
 
+def load_user_context():
+    if os.path.exists("config.json"):
+        try:
+            with open("config.json", "r") as f:
+                data = json.load(f)
+                return data.get("user_context", [])
+        except:
+            pass
+    return []
+
 def build_memory_context():
-    long_term = get_long_term()
-    patterns  = load_json(PATTERNS_FILE, {})
-    context   = ""
+    long_term    = get_long_term()
+    patterns     = load_json(PATTERNS_FILE, {})
+    user_context = load_user_context()
+    context      = ""
+
+    if user_context:
+        facts    = "\n".join(f"- {f}" for f in user_context)
+        context += f"\n--- WHO YOU ARE TALKING TO ---\n{facts}\n"
+
     if long_term:
         facts    = "\n".join(f"- {f}" for f in long_term[-15:])
-        context += f"\n--- KNOWN FACTS ABOUT USER ---\n{facts}\n"
+        context += f"\n--- LEARNED FACTS ---\n{facts}\n"
+
     if patterns:
         top     = sorted(patterns.items(), key=lambda x: x[1], reverse=True)[:5]
         topics  = ", ".join(f"{k}({v})" for k, v in top)
         context += f"\n--- USER INTERESTS ---\n{topics}\n"
+
     return context
 
 # =========================================================================
@@ -649,6 +707,19 @@ def build_memory_context():
 
 def tool_get_time():
     return datetime.datetime.now().strftime("Current time: %I:%M %p, %A %B %d, %Y")
+
+def tool_get_weather(location=None):
+    try:
+        if not location:
+            location = "Lawrenceville"
+        loc_encoded = location.replace(" ", "+")
+        url = f"https://wttr.in/{loc_encoded}?format=%C+%t+%h+%w"
+        r = requests.get(url, timeout=8)
+        if r.status_code == 200:
+            return f"Weather in {location}: {r.text.strip()}"
+        return f"Could not get weather for {location}."
+    except Exception as e:
+        return f"Weather error: {e}"
 
 def tool_search_web(value):
     try:
@@ -683,7 +754,6 @@ def tool_wikipedia_search(value):
     except Exception as e:
         return f"Wikipedia error: {e}"
 
-# Pint unit name normalization
 UNIT_ALIASES = {
     "in":    "inch",    "ins":   "inch",    "inches": "inch",
     "ft":    "foot",    "feet":  "foot",
@@ -694,9 +764,9 @@ UNIT_ALIASES = {
     "mph":   "mile/hour","kph":  "kilometer/hour",
     "psi":   "pound_force_per_square_inch",
     "mpa":   "megapascal","kpa": "kilopascal",
-    "gal":   "gallon",  "l":     "liter",    "ml":  "milliliter",
+    "gal":   "gallon",  "l":     "liter",    "ml": "milliliter",
     "oz":    "ounce",
-    "f":     "degF",    "c":     "degC",     "k":   "kelvin",
+    "f":     "degF",    "c":     "degC",     "k":  "kelvin",
     "fahrenheit": "degF","celsius": "degC",
 }
 
@@ -708,7 +778,13 @@ def tool_calculate(value):
 
         val_lower = value.lower().strip()
 
-        # Unit conversion — matches "12 ft to inch", "25 mm -> in" etc
+        # Normalize math notation
+        value = value.replace("^", "**")
+        value = value.replace("π", "pi")
+        value = value.replace("×", "*")
+        value = value.replace("÷", "/")
+
+        # Unit conversion
         convert_match = re.search(
             r'([\d.]+)\s*([a-zA-Z_/]+)\s+(?:to|->)\s+([a-zA-Z_/]+)',
             val_lower
@@ -719,13 +795,11 @@ def tool_calculate(value):
             raw_to    = convert_match.group(3).strip()
             from_unit = UNIT_ALIASES.get(raw_from, raw_from)
             to_unit   = UNIT_ALIASES.get(raw_to, raw_to)
-            safe_print(f"  [CALC DEBUG] {amount} {raw_from}({from_unit}) -> {raw_to}({to_unit})\n")
             try:
                 result = (amount * ureg(from_unit)).to(to_unit)
                 return f"{amount} {raw_from} = {result:.6g}"
-            except Exception as e:
-                safe_print(f"  [CALC DEBUG] pint error: {e}\n")
-                pass  # fall through to sympy
+            except Exception:
+                pass
 
         # Percentage shortcut
         pct_match = re.search(r'([\d.]+)\s*%\s*of\s*([\d.]+)', val_lower)
@@ -738,8 +812,9 @@ def tool_calculate(value):
         x, y, z, t = sp.symbols('x y z t')
         ld = {
             'x': x, 'y': y, 'z': z, 't': t,
-            'pi': sp.pi, 'e': sp.E, 'sqrt': sp.sqrt,
-            'log': sp.log, 'ln': lambda a: sp.log(a),
+            'pi': sp.pi, 'PI': sp.pi, 'e': sp.E,
+            'sqrt': sp.sqrt, 'log': sp.log,
+            'ln': lambda a: sp.log(a),
             'log10': lambda a: sp.log(a, 10),
             'sin': sp.sin, 'cos': sp.cos, 'tan': sp.tan,
             'asin': sp.asin, 'acos': sp.acos, 'atan': sp.atan,
@@ -803,23 +878,25 @@ def execute_action(action_data):
     content = action_data.get("content", value)
 
     ALIASES = {
-        "search_web":       "search_web",
-        "google":           "search_web",
-        "lookup":           "search_web",
-        "find":             "search_web",
-        "get_info":         "search_web",
-        "wikipedia_search": "wikipedia_search",
-        "wiki":             "wikipedia_search",
-        "calculate":        "calculate",
-        "compute":          "calculate",
-        "convert":          "calculate",
-        "conversion":       "calculate",
-        "unit_convert":     "calculate",
-        "get_time":         "get_time",
-        "check_time":       "get_time",
-        "save_note":        "save_note",
-        "get_notes":        "get_notes",
-    }
+    "search_web":       "search_web",
+    "google":           "search_web",
+    "lookup":           "search_web",
+    "find":             "search_web",
+    "get_info":         "search_web",
+    "wikipedia_search": "wikipedia_search",
+    "wiki":             "wikipedia_search",
+    "calculate":        "calculate",
+    "compute":          "calculate",
+    "convert":          "calculate",
+    "conversion":       "calculate",
+    "unit_convert":     "calculate",
+    "get_time":         "get_time",
+    "check_time":       "get_time",
+    "get_weather":      "get_weather",
+    "weather":          "get_weather",
+    "save_note":        "save_note",
+    "get_notes":        "get_notes",
+}
 
     resolved = ALIASES.get(action)
     safe_print(f"  [TOOL] {action} -> {resolved}\n")
@@ -830,6 +907,7 @@ def execute_action(action_data):
     if resolved == "calculate":        return tool_calculate(value)
     if resolved == "save_note":        return tool_save_note(title, content)
     if resolved == "get_notes":        return tool_get_notes()
+    if resolved == "get_weather":      return tool_get_weather(value)
     return None
 
 def extract_json(text):
@@ -895,7 +973,6 @@ def chat_and_respond(text, permanent_memory, session_memory):
             content        = chunk['message']['content']
             full_response += content
 
-            # Detect JSON action — no header_printed gate
             if not is_action_mode and '{"' in full_response and '"action"' in full_response:
                 is_action_mode = True
 
